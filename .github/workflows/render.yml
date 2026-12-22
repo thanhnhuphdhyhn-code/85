@@ -1,0 +1,121 @@
+name: Render phim meo Muop va Ong Ke (ban day du)
+
+on:
+  workflow_dispatch:
+    inputs:
+      so_may:
+        description: "So may render song song (toi da 20)"
+        type: choice
+        default: "20"
+        options: ["1", "4", "8", "12", "16", "20"]
+      crf:
+        description: "Chat luong hinh (so nho hon = net hon, file to hon)"
+        type: choice
+        default: "18"
+        options: ["14", "16", "18", "20"]
+
+permissions:
+  contents: read
+
+env:
+  KHUNG: "15853"        # 8 phut 48,43 giay x 30 hinh/giay
+  APT: ffmpeg libegl1 libegl-mesa0 libgl1 libglx-mesa0 libgl1-mesa-dri libgbm1
+
+jobs:
+  chuan-bi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      doan: ${{ steps.chia.outputs.doan }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Kiem tra project.zip
+        run: |
+          set -euo pipefail
+          [ -f project.zip ] || { echo "::error::Khong thay project.zip o thu muc goc cua repo"; exit 1; }
+          unzip -q -o project.zip
+          for f in project/engine/index.html project/film/story.js project/film/p1.js project/film/p2.js project/film/p3.js project/film/p4.js project/film/p5.js project/film/vo.json project/vendor/three/three.module.js project/audio/tieng.m4a project/tools/render.py project/tools/merge.py project/requirements.txt; do
+            [ -s "$f" ] || { echo "::error::project.zip thieu $f"; exit 1; }
+          done
+          echo "project.zip day du"
+      - name: Chia doan
+        id: chia
+        env:
+          SO_MAY: ${{ inputs.so_may }}
+        run: |
+          set -euo pipefail
+          python3 -c "import json,os; n=max(1,min(20,int(os.environ['SO_MAY']))); print('doan='+json.dumps(list(range(n))))" | tee -a "$GITHUB_OUTPUT"
+
+  render:
+    needs: chuan-bi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        doan: ${{ fromJSON(needs.chuan-bi.outputs.doan) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Giai nen va cai dat
+        run: |
+          set -euo pipefail
+          unzip -q -o project.zip
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends $APT
+          python -m pip install -q -r project/requirements.txt
+          if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null; then python -m playwright install --with-deps chromium; fi
+      - name: Render doan
+        env:
+          I: ${{ matrix.doan }}
+          N: ${{ inputs.so_may }}
+          CRF: ${{ inputs.crf }}
+        run: |
+          set -euo pipefail
+          mkdir -p ra
+          F=$(printf 'ra/seg_%02d.mp4' "$I")
+          python project/tools/render.py segment --index "$I" --total "$N" --crf "$CRF" --size 1920x1080 --out "$F"
+          python project/tools/merge.py --check "$F" "$I" "$N" "$KHUNG"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: doan-${{ matrix.doan }}
+          path: ra/*.mp4
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+
+  ghep:
+    needs: [chuan-bi, render]
+    if: ${{ !cancelled() && needs.chuan-bi.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: doan-*
+          path: doan
+          merge-multiple: true
+      - name: Ghep, gan tieng, dem khung
+        env:
+          N: ${{ inputs.so_may }}
+        run: |
+          set -euo pipefail
+          unzip -q -o project.zip
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          mkdir -p doan phim
+          python3 project/tools/merge.py doan "$N" "$KHUNG" project/audio/tieng.m4a phim/muop-va-ong-ke-1080p.mp4
+      - uses: actions/upload-artifact@v6
+        with:
+          name: PHIM-muop-va-ong-ke-1080p
+          path: phim/*.mp4
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
